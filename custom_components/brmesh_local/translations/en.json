@@ -1,0 +1,33 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Cane's brmesh project",
+        "description": "Controls BRmesh bulbs with this machine's own Bluetooth. 0 is the first adapter, hci0.",
+        "data": {"adapter": "Bluetooth adapter number"}
+      }
+    },
+    "error": {"cannot_broadcast": "This adapter can't broadcast: {reason}"}
+  },
+  "services": {
+    "search": {
+      "name": "Search for bulbs",
+      "description": "Asks BRmesh bulbs nearby to identify themselves. Changes nothing on them.",
+      "fields": {"seconds": {"name": "Seconds", "description": "How long to search."}}
+    },
+    "adopt": {
+      "name": "Add a bulb",
+      "description": "Adds a bulb that has been reset. While this runs, switch the bulb off for 5 seconds and on again.",
+      "fields": {
+        "device_id": {"name": "Device ID", "description": "As the search shows it."},
+        "name": {"name": "Name", "description": "What to call the light."},
+        "seconds": {"name": "Seconds", "description": "How long to try."}
+      }
+    },
+    "forget": {
+      "name": "Remove a bulb",
+      "description": "Removes a bulb from Home Assistant. The bulb itself is not reset.",
+      "fields": {"number": {"name": "Number", "description": "The bulb's number."}}
+    }
+  }
+}

@@ -1,0 +1,21 @@
+search:
+  fields:
+    seconds:
+      default: 15
+      selector: {number: {min: 4, max: 180, unit_of_measurement: s}}
+adopt:
+  fields:
+    device_id:
+      required: true
+      selector: {text: }
+    name:
+      required: true
+      selector: {text: }
+    seconds:
+      default: 60
+      selector: {number: {min: 4, max: 180, unit_of_measurement: s}}
+forget:
+  fields:
+    number:
+      required: true
+      selector: {number: {min: 1, max: 255, mode: box}}

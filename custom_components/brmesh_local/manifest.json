@@ -1,0 +1,18 @@
+{
+  "domain": "brmesh_local",
+  "name": "Cane's brmesh project",
+  "codeowners": [
+    "@johnswart"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "bluetooth"
+  ],
+  "documentation": "https://github.com/johnswart/canes-brmesh-project",
+  "integration_type": "hub",
+  "iot_class": "assumed_state",
+  "issue_tracker": "https://github.com/johnswart/canes-brmesh-project/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.2.0"
+}
