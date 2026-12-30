@@ -13,7 +13,7 @@ class Info:
 
 @pytest.fixture
 async def ha(hass,kernel):
-    kernel.loop=hass.loop; cbs=[]; hist={}
+    kernel.loop=hass.loop; kernel.last={}; cbs=[]; hist={}
     def reg(h,cb,matcher,mode):
         assert matcher['manufacturer_id']==0xFFF0 and matcher['connectable'] is False
         cbs.append(cb)
@@ -29,6 +29,7 @@ async def ha(hass,kernel):
     kernel.say=say; kernel.cbs=cbs
     with (patch('homeassistant.components.bluetooth.async_register_callback',reg),
           patch('homeassistant.components.bluetooth.async_discovered_service_info',lambda h,c=True:list(hist.values())),
+          patch('homeassistant.components.bluetooth.async_last_service_info',lambda h,adr,c=True:kernel.last.get(adr)),
           patch('homeassistant.setup.async_process_deps_reqs',return_value=None),
           patch('homeassistant.config_entries.async_process_deps_reqs',return_value=None),
           patch('homeassistant.setup._async_process_dependencies',return_value=[]),
