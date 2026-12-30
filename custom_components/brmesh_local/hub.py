@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import time
 from collections import OrderedDict
@@ -31,6 +32,61 @@ AIRTIME = 0.4
 REPEAT_AIRTIME = 0.6
 PAIRING_AIRTIME = 0.7
 PAIRING_GAP = 0.3
+
+# Bulbs pass on every command of their set under their own Bluetooth address, also
+# one for a bulb that doesn't exist. That shows which bulbs have power, and changes
+# no light. Replies get lost, most of them from a bulb far away, so the row of misses
+# that counts as no power depends on how often a bulb is normally heard.
+PROBE_NUMBER = 250
+PROBE_EVERY = 45
+PROBE_WAIT = 2.5
+CHANCE_OF_MISTAKE = 1e-6
+FEWEST_MISSES = 8
+MOST_MISSES = 130
+FRESH = 5
+
+# A bulb with power only speaks when spoken to, but for a minute or two after it is
+# switched on it calls out by itself. That gives away a flick of the wall switch.
+CALL_CHECK = 3
+CALL_AFTER_SENDING = 1.0
+CALLS_NEEDED = 2
+CALLS_OVER = 45
+
+
+class Answers:
+    """How often a bulb is heard when it is asked."""
+
+    def __init__(self) -> None:
+        self.waiting = False
+        self.misses = 0
+        # Starts out as a bulb that is hard to hear
+        self._heard = 1.0
+        self._asked = 5.0
+
+    def ask(self) -> None:
+        if self.waiting:
+            self.misses += 1
+        self.waiting = True
+
+    def answer(self) -> None:
+        # Older answers fade. A silence is only counted once it has ended, or a
+        # bulb without power would soon look like one that is hard to hear.
+        if self.waiting:
+            self._heard = self._heard * 0.9 + 1
+            self._asked = self._asked * 0.9 + self.misses + 1
+        self.waiting = False
+        self.misses = 0
+
+    def forget(self) -> None:
+        """Drop an unfinished silence: one without power says nothing."""
+        self.waiting = False
+        self.misses = 0
+
+    @property
+    def limit(self) -> int:
+        rate = min(0.95, self._heard / self._asked)
+        misses = math.ceil(math.log(CHANCE_OF_MISTAKE) / math.log(1 - rate))
+        return max(FEWEST_MISSES, min(MOST_MISSES, misses))
 
 
 def decode_alive(mesh_key: bytes, frame: bytes) -> int | None:
@@ -71,14 +127,130 @@ class Hub:
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._pairing = asyncio.Lock()
+        # By Bluetooth address: who to tell, how it answers, and if it has power
+        self._watched: dict[str, Callable[[bool], None]] = {}
+        self._answers: dict[str, Answers] = {}
+        self._power: dict[str, bool] = {}
+        self._calls: dict[str, list[float]] = {}
+        # When a command was last on the air, or without end while it still is
+        self._sent = 0.0
+        self._watcher: asyncio.Task[None] | None = None
+        self._caller: asyncio.Task[None] | None = None
+        self._unlisten: Callable[[], None] | None = None
 
     @callback
     def async_start(self) -> None:
         self._task = self._hass.async_create_background_task(
             self._async_work(), "brmesh_local sender"
         )
+        self._unlisten = bluetooth.async_register_callback(
+            self._hass,
+            self._async_heard,
+            bluetooth.BluetoothCallbackMatcher(
+                manufacturer_id=MANUFACTURER_ID, connectable=False
+            ),
+            bluetooth.BluetoothScanningMode.PASSIVE,
+        )
+        self._watcher = self._hass.async_create_background_task(
+            self._async_watch(), "brmesh_local power check"
+        )
+        self._caller = self._hass.async_create_background_task(
+            self._async_watch_calls(), "brmesh_local switched on check"
+        )
+
+    @callback
+    def async_watch_power(
+        self, address: str, changed: Callable[[bool], None]
+    ) -> Callable[[], None]:
+        """Tell changed when a bulb loses power (False) or has it again (True)."""
+        self._watched[address] = changed
+        self._answers[address] = Answers()
+        self._calls[address] = []
+
+        @callback
+        def stop() -> None:
+            self._watched.pop(address, None)
+
+        return stop
+
+    def without_power(self, address: str) -> bool:
+        """Whether a bulb that used to answer no longer does."""
+        return self._power.get(address) is False
+
+    @callback
+    def _async_heard(self, info: bluetooth.BluetoothServiceInfoBleak, _: Any) -> None:
+        # Home Assistant first repeats what it heard earlier, which proves nothing
+        if info.address not in self._watched or time.monotonic() - info.time > FRESH:
+            return
+        self._answers[info.address].answer()
+        before = self._power.get(info.address)
+        self._power[info.address] = True
+        if before is False:
+            self._watched[info.address](True)
+
+    async def _async_watch(self) -> None:
+        while True:
+            await asyncio.sleep(PROBE_EVERY)
+            try:
+                await self._async_check_power()
+            except HomeAssistantError as err:
+                _LOGGER.debug("The power check was not sent: %s", err)
+
+    async def _async_watch_calls(self) -> None:
+        while True:
+            await asyncio.sleep(CALL_CHECK)
+            if not self._pairing.locked():
+                self._async_check_calls()
+
+    @callback
+    def _async_check_calls(self) -> None:
+        """Notice bulbs that call out by themselves: they were just switched on."""
+        now = time.monotonic()
+        for address, changed in list(self._watched.items()):
+            info = bluetooth.async_last_service_info(self._hass, address, False)
+            calls = self._calls[address]
+            if calls and now - calls[-1] > CALLS_OVER:
+                calls.clear()
+            if (
+                info is None
+                or now - info.time > FRESH
+                or info.time < self._sent + CALL_AFTER_SENDING
+                or (calls and info.time <= calls[-1])
+            ):
+                continue
+            calls.append(info.time)
+            if len(calls) == CALLS_NEEDED:
+                self._power[address] = True
+                changed(True)
+
+    async def _async_check_power(self) -> None:
+        """Ask until every bulb that had power has answered, or is taken to have none."""
+        unheard = set(self._watched)
+        # Asked at least once, which also finds bulbs that have power again
+        while unheard and not self._pairing.locked():
+            for address in unheard:
+                if not self._power.get(address):
+                    self._answers[address].forget()
+                self._answers[address].ask()
+            await self.async_set_light(PROBE_NUMBER, b"\0")
+            await asyncio.sleep(PROBE_WAIT)
+            for address in list(unheard):
+                answers = self._answers[address]
+                if not answers.waiting or not self._power.get(address):
+                    unheard.discard(address)
+                elif answers.misses + 1 >= answers.limit:
+                    unheard.discard(address)
+                    self._power[address] = False
+                    if address in self._watched:
+                        self._watched[address](False)
 
     async def async_stop(self) -> None:
+        if self._unlisten is not None:
+            self._unlisten()
+        for task in (self._watcher, self._caller):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -102,6 +274,7 @@ class Hub:
             if self._queue:
                 number, (payload, waiting) = self._queue.popitem(last=False)
                 error: Exception | None = None
+                self._sent = math.inf
                 try:
                     await self._radio.async_broadcast(payload, AIRTIME)
                 except RadioError as err:
@@ -110,6 +283,7 @@ class Hub:
                     for future in waiting:
                         future.cancel()
                     raise
+                self._sent = time.monotonic()
                 for future in waiting:
                     if future.done():
                         continue
@@ -121,10 +295,12 @@ class Hub:
                     self._repeat[number] = payload
             elif self._repeat:
                 _, payload = self._repeat.popitem(last=False)
+                self._sent = math.inf
                 try:
                     await self._radio.async_broadcast(payload, REPEAT_AIRTIME)
                 except RadioError as err:
                     _LOGGER.debug("A repeat was not sent: %s", err)
+                self._sent = time.monotonic()
             else:
                 self._wake.clear()
                 await self._wake.wait()
