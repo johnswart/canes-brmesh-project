@@ -91,8 +91,15 @@ Add bulbs one at a time, so you know which is which.
 
 ## Good to know
 
-- Home Assistant shows the **last command sent**. The bulbs don't report back, so a wall switch or
-  another app goes unnoticed.
+- Home Assistant shows the **last command sent**. The bulbs don't report their brightness or color, so
+  a change made in another app goes unnoticed.
+- A **wall switch** is noticed. Bulbs with power pass on every command under their own Bluetooth
+  address, so about every 45 seconds a command is sent for a bulb number that isn't in use. That
+  changes no light. A bulb that stays silent is shown as off, usually within a minute or two, or
+  longer for one that is hard to hear.
+- A bulb that has just been switched on calls out by itself for a minute or two. It is then shown as
+  on, also after a quick flick of the switch. This expects the bulb to light up when it gets power.
+- **Don't flick the switch five times quickly.** That is how these bulbs are reset.
 - Deleting the integration deletes your mesh key. You then have to reset the bulbs to add them again,
   so make a Home Assistant backup first.
 - Some of these bulbs can also be paired directly with Alexa. It is not known yet whether a bulb
